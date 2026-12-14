@@ -117,12 +117,42 @@ public class DatabaseSeeder implements CommandLineRunner {
                 "The complete natural luxury collection.",
                 "Pure Shea Butter + Pure Coconut Oil + Luxe Body Butter",
                 new BigDecimal("39.99"),
-                new BigDecimal("45.97"),
+                new BigDecimal("55.97"),
                 "MADE IN LOVEWORLD BOX",
                 "Full Size 3-Piece Set",
                 "Our signature gift box containing Pure Shea Butter, Pure Coconut Oil, and Luxe Body Butter.",
                 "Give the gift of natural luxury with our complete 3-piece ritual box set.",
                 "/luxe_trio_primary.jpg",
+                Product.ProductCategory.GIFT_SET
+        );
+
+        seedOrUpdateProduct(
+                "complete-luxe-collection",
+                "The Complete Luxe Naturals Collection",
+                "Pure • Nourishing • Clarifying • 5-Piece Master Set",
+                "All 5 Essentials in One Beautiful Collection",
+                new BigDecimal("59.00"),
+                new BigDecimal("70.95"),
+                "★ 5-PIECE COMBO · SAVE £11.95",
+                "Complete 5-Piece Full-Size Set (1,500g Total)",
+                "Experience the complete head-to-toe botanical luxury collection featuring all 5 essentials: Pure Shea Butter, Pure Coconut Oil, Luxe Body Butter, African Black Liquid Soap, and African Black Soap.",
+                "Experience the goodness of nature with our complete skincare collection.",
+                "/licht_luxe_all_five_products_water.png",
+                Product.ProductCategory.GIFT_SET
+        );
+
+        seedOrUpdateProduct(
+                "african-black-soap-clarifying-duo",
+                "African Black Soap Clarifying Duo",
+                "Deep Cleansing & Purifying Clarifying Ritual",
+                "African Black Liquid Soap (500ml) + Traditional Soap Jar (300g)",
+                new BigDecimal("21.99"),
+                new BigDecimal("24.98"),
+                "★ PURIFYING DUO COMBO · SAVE £2.99",
+                "500ml Liquid + 300g Jar Duo Set",
+                "The ultimate clarifying duo: our 500ml liquid dispenser for daily gentle body cleansing and our 300g traditional jar for deep face & blemish purifying.",
+                "Experience the complete clarifying ritual with both liquid and traditional forms of authentic African Black Soap.",
+                "/african_black_soap_duo_combo.jpg",
                 Product.ProductCategory.GIFT_SET
         );
 
