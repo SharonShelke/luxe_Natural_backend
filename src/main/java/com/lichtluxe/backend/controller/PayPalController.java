@@ -12,18 +12,8 @@ import com.lichtluxe.backend.repository.OrderRepository;
 import com.lichtluxe.backend.repository.ProductRepository;
 import com.lichtluxe.backend.repository.UserRepository;
 import com.lichtluxe.backend.service.EmailService;
+import com.lichtluxe.backend.service.PayPalApiService;
 import com.lichtluxe.backend.service.PricingService;
-import com.paypal.core.PayPalHttpClient;
-import com.paypal.http.HttpResponse;
-import com.paypal.orders.AmountBreakdown;
-import com.paypal.orders.AmountWithBreakdown;
-import com.paypal.orders.ApplicationContext;
-import com.paypal.orders.Item;
-import com.paypal.orders.Money;
-import com.paypal.orders.OrdersCaptureRequest;
-import com.paypal.orders.OrdersCreateRequest;
-import com.paypal.orders.PurchaseUnit;
-import com.paypal.orders.PurchaseUnitRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,7 +46,7 @@ public class PayPalController {
     private static final Pattern EMAIL_PATTERN = Pattern.compile("^[a-zA-Z0-9_+&*-]+(?:\\.[a-zA-Z0-9_+&*-]+)*@(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,7}$");
 
     @Autowired
-    private PayPalHttpClient payPalHttpClient;
+    private PayPalApiService payPalApiService;
 
     @Autowired
     private CartRepository cartRepository;
@@ -202,63 +192,48 @@ public class PayPalController {
                         subtotal.toPlainString(), shipping.toPlainString(), total.toPlainString(), currency);
             }
 
-            List<Item> paypalItems = new ArrayList<>();
-            for (PricingService.PricedItem pItem : pricingResult.getItems()) {
-                String name = pItem.getProductName();
-                paypalItems.add(new Item()
-                        .name(name.length() > 120 ? name.substring(0, 117) + "..." : name)
-                        .unitAmount(new Money().currencyCode(currency).value(pItem.getUnitPrice().setScale(2, RoundingMode.HALF_UP).toPlainString()))
-                        .quantity(String.valueOf(pItem.getQuantity()))
-                        .category("PHYSICAL_GOODS"));
+            String paymentSource = (payload != null && payload.get("paymentSource") != null)
+                    ? String.valueOf(payload.get("paymentSource")).trim().toLowerCase()
+                    : "";
+
+            Map<String, Object> ppOrder = payPalApiService.createOrder(pricingResult, currency, paymentSource);
+            String ppOrderId = ppOrder != null && ppOrder.get("id") != null ? String.valueOf(ppOrder.get("id")) : null;
+            if (ppOrderId == null || ppOrderId.isBlank()) {
+                log.error("[PayPal create-order] PayPal response missing order id: {}", ppOrder);
+                return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                        .body(new MessageResponse("PayPal did not return a valid order ID."));
             }
 
-            com.paypal.orders.OrderRequest orderRequest = new com.paypal.orders.OrderRequest();
-            orderRequest.checkoutPaymentIntent("CAPTURE");
+            String ppStatus = ppOrder.get("status") != null ? String.valueOf(ppOrder.get("status")) : "CREATED";
+            String approvalUrl = extractApprovalUrl(ppOrder.get("links"));
 
-            PurchaseUnitRequest purchaseUnit = new PurchaseUnitRequest()
-                    .amountWithBreakdown(new AmountWithBreakdown()
-                            .currencyCode(currency)
-                            .value(total.toPlainString())
-                            .amountBreakdown(new AmountBreakdown()
-                                    .itemTotal(new Money().currencyCode(currency).value(subtotal.toPlainString()))
-                                    .shipping(new Money().currencyCode(currency).value(shipping.toPlainString()))))
-                    .items(paypalItems)
-                    .description("LICHT LUXE NATURALS - Pure Botanicals Order");
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("id", ppOrderId);
+            result.put("orderId", ppOrderId);
+            result.put("status", ppStatus);
+            result.put("subtotal", subtotal.toPlainString());
+            result.put("shipping", shipping.toPlainString());
+            result.put("totalAmount", total.toPlainString());
+            result.put("currency", currency);
+            result.put("approvalUrl", approvalUrl);
+            log.info("[PayPal create-order] Created PayPal order id={}, status={}, total={} {}, source={}",
+                    ppOrderId, ppStatus, total.toPlainString(), currency, paymentSource.isEmpty() ? "paypal" : paymentSource);
+            return ResponseEntity.ok(result);
 
-            orderRequest.purchaseUnits(List.of(purchaseUnit));
-            orderRequest.applicationContext(new ApplicationContext()
-                    .brandName("LICHT LUXE NATURALS")
-                    .landingPage("NO_PREFERENCE")
-                    .userAction("PAY_NOW")
-                    .returnUrl("https://lichtluxenaturals.org/?payment=success")
-                    .cancelUrl("https://lichtluxenaturals.org/?payment=cancelled"));
-
-            OrdersCreateRequest createReq = new OrdersCreateRequest().requestBody(orderRequest);
-            HttpResponse<com.paypal.orders.Order> response = payPalHttpClient.execute(createReq);
-
-            if (response.statusCode() == 201) {
-                com.paypal.orders.Order ppOrder = response.result();
-                String approvalUrl = ppOrder.links().stream()
-                        .filter(link -> "approve".equalsIgnoreCase(link.rel()))
-                        .map(link -> link.href())
-                        .findFirst()
-                        .orElse(null);
-
-                Map<String, Object> result = new LinkedHashMap<>();
-                result.put("id", ppOrder.id());
-                result.put("orderId", ppOrder.id());
-                result.put("status", ppOrder.status());
-                result.put("subtotal", subtotal.toPlainString());
-                result.put("shipping", shipping.toPlainString());
-                result.put("totalAmount", total.toPlainString());
-                result.put("currency", currency);
-                result.put("approvalUrl", approvalUrl);
-                log.info("[PayPal create-order] Created PayPal order id={}, status={}, total={} {}", ppOrder.id(), ppOrder.status(), total.toPlainString(), currency);
-                return ResponseEntity.ok(result);
-            }
-
-            return ResponseEntity.status(response.statusCode()).body(new MessageResponse("Failed to create PayPal order."));
-
+        } catch (PayPalApiService.PayPalApiException ex) {
+            int httpCode = (ex.getStatusCode() >= 400 && ex.getStatusCode() < 600)
+                    ? ex.getStatusCode()
+                    : HttpStatus.BAD_GATEWAY.value();
+            return ResponseEntity.status(httpCode)
+                    .body(new MessageResponse(ex.getMessage()));
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(new MessageResponse(ex.getMessage()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("PayPal order creation interrupted: {}", e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new MessageResponse("PayPal service request was interrupted. Please try again."));
         } catch (IOException e) {
             log.error("PayPal order creation IO error: {}", e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
@@ -294,15 +269,15 @@ public class PayPalController {
         }
 
         try {
-            // 2. Capture PayPal payment server-side
-            OrdersCaptureRequest captureRequest = new OrdersCaptureRequest(paypalOrderId);
-            captureRequest.requestBody(new com.paypal.orders.OrderRequest());
-            HttpResponse<com.paypal.orders.Order> response = payPalHttpClient.execute(captureRequest);
-
-            com.paypal.orders.Order paypalOrder = response.result();
-            if (paypalOrder == null || !"COMPLETED".equalsIgnoreCase(paypalOrder.status())) {
+            // 2. Capture PayPal payment server-side via Live Orders v2 API
+            Map<String, Object> paypalOrder = payPalApiService.captureOrder(paypalOrderId);
+            String ppStatus = paypalOrder != null && paypalOrder.get("status") != null
+                    ? String.valueOf(paypalOrder.get("status"))
+                    : "UNKNOWN";
+            if (paypalOrder == null || !"COMPLETED".equalsIgnoreCase(ppStatus)) {
+                log.warn("[PayPal capture-order] Capture incomplete for {}: status={}", paypalOrderId, ppStatus);
                 return ResponseEntity.status(HttpStatus.PAYMENT_REQUIRED)
-                        .body(new MessageResponse("Payment capture was not completed. Status: " + (paypalOrder != null ? paypalOrder.status() : "UNKNOWN")));
+                        .body(new MessageResponse("Payment capture was not completed. Status: " + ppStatus));
             }
 
             // 3. Extract items & delivery option to verify server-side pricing
@@ -322,20 +297,35 @@ public class PayPalController {
                 pricingResult = pricingService.calculatePricing(itemsList, deliveryOption);
             }
 
-            // 4. Verify captured amount and currency
+            // 4. Verify captured amount, currency, and inspect card 3DS authentication if applicable
             BigDecimal capturedAmount = BigDecimal.ZERO;
             String capturedCurrency = configuredCurrency;
-            if (paypalOrder.purchaseUnits() != null && !paypalOrder.purchaseUnits().isEmpty()) {
-                PurchaseUnit pu = paypalOrder.purchaseUnits().get(0);
-                if (pu.payments() != null && pu.payments().captures() != null && !pu.payments().captures().isEmpty()) {
-                    com.paypal.orders.Capture cap = pu.payments().captures().get(0);
-                    if (cap.amount() != null) {
-                        capturedAmount = new BigDecimal(cap.amount().value()).setScale(2, RoundingMode.HALF_UP);
-                        capturedCurrency = cap.amount().currencyCode();
+            if (paypalOrder.get("purchase_units") instanceof List<?> units && !units.isEmpty() && units.get(0) instanceof Map<?, ?> pu) {
+                Map<?, ?> amountMap = null;
+                if (pu.get("payments") instanceof Map<?, ?> payments
+                        && payments.get("captures") instanceof List<?> captures
+                        && !captures.isEmpty()
+                        && captures.get(0) instanceof Map<?, ?> cap
+                        && cap.get("amount") instanceof Map<?, ?> capAmt) {
+                    amountMap = capAmt;
+                } else if (pu.get("amount") instanceof Map<?, ?> puAmt) {
+                    amountMap = puAmt;
+                }
+                if (amountMap != null) {
+                    if (amountMap.get("value") != null) {
+                        capturedAmount = new BigDecimal(String.valueOf(amountMap.get("value"))).setScale(2, RoundingMode.HALF_UP);
                     }
-                } else if (pu.amountWithBreakdown() != null) {
-                    capturedAmount = new BigDecimal(pu.amountWithBreakdown().value()).setScale(2, RoundingMode.HALF_UP);
-                    capturedCurrency = pu.amountWithBreakdown().currencyCode();
+                    if (amountMap.get("currency_code") != null) {
+                        capturedCurrency = String.valueOf(amountMap.get("currency_code"));
+                    }
+                }
+            }
+
+            String paymentMethodLabel = "PAYPAL";
+            if (paypalOrder.get("payment_source") instanceof Map<?, ?> paymentSourceMap && paymentSourceMap.containsKey("card")) {
+                paymentMethodLabel = "Card (PayPal)";
+                if (paymentSourceMap.get("card") instanceof Map<?, ?> cardMap && cardMap.get("authentication_result") != null) {
+                    log.info("[PayPal capture-order] Card 3DS result for {}: {}", paypalOrderId, cardMap.get("authentication_result"));
                 }
             }
 
@@ -367,13 +357,13 @@ public class PayPalController {
                 shippingPostcode = sInfo.get("shippingPostcode") != null ? String.valueOf(sInfo.get("shippingPostcode")).trim() : null;
             }
 
-            if (paypalOrder.payer() != null) {
-                if ((shippingEmail == null || shippingEmail.isBlank()) && paypalOrder.payer().email() != null) {
-                    shippingEmail = paypalOrder.payer().email().trim();
+            if (paypalOrder.get("payer") instanceof Map<?, ?> payerMap) {
+                if ((shippingEmail == null || shippingEmail.isBlank()) && payerMap.get("email_address") != null) {
+                    shippingEmail = String.valueOf(payerMap.get("email_address")).trim();
                 }
-                if ((shippingName == null || shippingName.isBlank()) && paypalOrder.payer().name() != null) {
-                    String gName = paypalOrder.payer().name().givenName() != null ? paypalOrder.payer().name().givenName() : "";
-                    String sName = paypalOrder.payer().name().surname() != null ? paypalOrder.payer().name().surname() : "";
+                if ((shippingName == null || shippingName.isBlank()) && payerMap.get("name") instanceof Map<?, ?> nameMap) {
+                    String gName = nameMap.get("given_name") != null ? String.valueOf(nameMap.get("given_name")) : "";
+                    String sName = nameMap.get("surname") != null ? String.valueOf(nameMap.get("surname")) : "";
                     shippingName = (gName + " " + sName).trim();
                 }
             }
@@ -424,7 +414,7 @@ public class PayPalController {
                     .orderNumber(orderNumber)
                     .user(user)
                     .paypalOrderId(paypalOrderId)
-                    .paymentMethod("PAYPAL")
+                    .paymentMethod(paymentMethodLabel)
                     .status(Order.OrderStatus.CONFIRMED)
                     .lastNotifiedStatus(Order.OrderStatus.CONFIRMED)
                     .shippingName(shippingName != null && !shippingName.isBlank() ? shippingName : user.getFirstName() + " " + user.getLastName())
@@ -483,7 +473,9 @@ public class PayPalController {
 
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("orderNumber", savedOrder.getOrderNumber());
-            result.put("totalAmount", savedOrder.getTotalAmount().toString());
+            result.put("totalAmount", savedOrder.getTotalAmount().setScale(2, RoundingMode.HALF_UP).toPlainString());
+            result.put("currency", capturedCurrency);
+            result.put("paymentMethod", paymentMethodLabel);
             result.put("status", savedOrder.getStatus().name());
             result.put("paypalOrderId", paypalOrderId);
             result.put("carrier", savedOrder.getCarrier());
@@ -492,11 +484,39 @@ public class PayPalController {
 
             return ResponseEntity.ok(result);
 
+        } catch (PayPalApiService.PayPalApiException ex) {
+            int httpCode = (ex.getStatusCode() >= 400 && ex.getStatusCode() < 600)
+                    ? ex.getStatusCode()
+                    : HttpStatus.BAD_GATEWAY.value();
+            return ResponseEntity.status(httpCode)
+                    .body(new MessageResponse(ex.getMessage()));
+        } catch (IllegalStateException ex) {
+            return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
+                    .body(new MessageResponse(ex.getMessage()));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            log.error("PayPal capture interrupted for order {}: {}", paypalOrderId, e.getMessage());
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                    .body(new MessageResponse("PayPal capture request was interrupted. Please try again."));
         } catch (IOException e) {
             log.error("PayPal capture failed for order {}: {}", paypalOrderId, e.getMessage());
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
                     .body(new MessageResponse("PayPal capture failed: " + e.getMessage()));
         }
+    }
+
+    private String extractApprovalUrl(Object linksObj) {
+        if (!(linksObj instanceof List<?> links)) {
+            return null;
+        }
+        for (Object item : links) {
+            if (item instanceof Map<?, ?> linkMap
+                    && "approve".equalsIgnoreCase(String.valueOf(linkMap.get("rel")))
+                    && linkMap.get("href") != null) {
+                return String.valueOf(linkMap.get("href"));
+            }
+        }
+        return null;
     }
 
     /**
