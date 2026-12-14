@@ -190,16 +190,24 @@ public class PayPalController {
             } else if (configuredCurrency != null && !configuredCurrency.isBlank()) {
                 currency = configuredCurrency.trim().toUpperCase();
             }
-            BigDecimal subtotal = pricingResult.getSubtotal();
-            BigDecimal shipping = pricingResult.getDeliveryFee();
-            BigDecimal total = pricingResult.getTotal();
+            BigDecimal subtotal = pricingResult.getSubtotal().setScale(2, RoundingMode.HALF_UP);
+            BigDecimal shipping = pricingResult.getDeliveryFee().setScale(2, RoundingMode.HALF_UP);
+            BigDecimal total = pricingResult.getTotal().setScale(2, RoundingMode.HALF_UP);
+
+            if (payload != null && payload.get("expectedTotal") != null) {
+                log.info("[PayPal create-order] Frontend expectedTotal={}, Server calculated subtotal={}, shipping={}, total={}, currency={}",
+                        payload.get("expectedTotal"), subtotal.toPlainString(), shipping.toPlainString(), total.toPlainString(), currency);
+            } else {
+                log.info("[PayPal create-order] Server calculated subtotal={}, shipping={}, total={}, currency={}",
+                        subtotal.toPlainString(), shipping.toPlainString(), total.toPlainString(), currency);
+            }
 
             List<Item> paypalItems = new ArrayList<>();
             for (PricingService.PricedItem pItem : pricingResult.getItems()) {
                 String name = pItem.getProductName();
                 paypalItems.add(new Item()
                         .name(name.length() > 120 ? name.substring(0, 117) + "..." : name)
-                        .unitAmount(new Money().currencyCode(currency).value(pItem.getUnitPrice().toString()))
+                        .unitAmount(new Money().currencyCode(currency).value(pItem.getUnitPrice().setScale(2, RoundingMode.HALF_UP).toPlainString()))
                         .quantity(String.valueOf(pItem.getQuantity()))
                         .category("PHYSICAL_GOODS"));
             }
@@ -210,10 +218,10 @@ public class PayPalController {
             PurchaseUnitRequest purchaseUnit = new PurchaseUnitRequest()
                     .amountWithBreakdown(new AmountWithBreakdown()
                             .currencyCode(currency)
-                            .value(total.toString())
+                            .value(total.toPlainString())
                             .amountBreakdown(new AmountBreakdown()
-                                    .itemTotal(new Money().currencyCode(currency).value(subtotal.toString()))
-                                    .shipping(new Money().currencyCode(currency).value(shipping.toString()))))
+                                    .itemTotal(new Money().currencyCode(currency).value(subtotal.toPlainString()))
+                                    .shipping(new Money().currencyCode(currency).value(shipping.toPlainString()))))
                     .items(paypalItems)
                     .description("LICHT LUXE NATURALS - Pure Botanicals Order");
 
@@ -240,9 +248,12 @@ public class PayPalController {
                 result.put("id", ppOrder.id());
                 result.put("orderId", ppOrder.id());
                 result.put("status", ppOrder.status());
-                result.put("totalAmount", total.toString());
+                result.put("subtotal", subtotal.toPlainString());
+                result.put("shipping", shipping.toPlainString());
+                result.put("totalAmount", total.toPlainString());
                 result.put("currency", currency);
                 result.put("approvalUrl", approvalUrl);
+                log.info("[PayPal create-order] Created PayPal order id={}, status={}, total={} {}", ppOrder.id(), ppOrder.status(), total.toPlainString(), currency);
                 return ResponseEntity.ok(result);
             }
 
