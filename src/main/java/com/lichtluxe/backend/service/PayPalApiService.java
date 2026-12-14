@@ -187,13 +187,14 @@ public class PayPalApiService {
             Map<String, Object> cardSource = Map.of("attributes", Map.of("verification", verification));
             orderPayload.put("payment_source", Map.of("card", cardSource));
         } else {
-            Map<String, Object> experienceContext = new LinkedHashMap<>();
-            experienceContext.put("brand_name", "LICHT LUXE NATURALS");
-            experienceContext.put("landing_page", "NO_PREFERENCE");
-            experienceContext.put("user_action", "PAY_NOW");
-            experienceContext.put("return_url", "https://lichtluxenaturals.org/?payment=success");
-            experienceContext.put("cancel_url", "https://lichtluxenaturals.org/?payment=cancelled");
-            orderPayload.put("payment_source", Map.of("paypal", Map.of("experience_context", experienceContext)));
+            // Standard Checkout: keeps both PayPal Wallet and fallback Card button eligible
+            Map<String, Object> applicationContext = new LinkedHashMap<>();
+            applicationContext.put("brand_name", "LICHT LUXE NATURALS");
+            applicationContext.put("landing_page", "NO_PREFERENCE");
+            applicationContext.put("user_action", "PAY_NOW");
+            applicationContext.put("return_url", "https://lichtluxenaturals.org/?payment=success");
+            applicationContext.put("cancel_url", "https://lichtluxenaturals.org/?payment=cancelled");
+            orderPayload.put("application_context", applicationContext);
         }
 
         String jsonBody = objectMapper.writeValueAsString(orderPayload);
